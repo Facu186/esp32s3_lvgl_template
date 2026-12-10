@@ -1,0 +1,34 @@
+# Compila el firmware en GitHub cada vez que se sube un cambio.
+# El resultado se descarga desde la pestania Actions -> el ultimo run -> Artifacts -> "firmware".
+name: Compilar firmware
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compilar con ESP-IDF 5.2
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.2
+          target: esp32s3
+          command: >-
+            idf.py build &&
+            cd build &&
+            esptool.py --chip esp32s3 merge_bin -o firmware_completo.bin @flash_args
+
+      - name: Subir firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            build/firmware_completo.bin
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/esp32s3_lvgl_template.bin
+            build/flash_args
