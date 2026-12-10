@@ -1,5 +1,6 @@
 #include "screens.h"
 #include "scr_main.h"
+#include "scr_horizonte.h"
 #include "ui.h"             /* Squareline export — screen object declarations */
 #include "esp_log.h"
 
@@ -18,7 +19,8 @@ static const char *TAG = "screens";
  * Squareline declares in its generated header (e.g. &ui_Screen1).
  */
 static const screen_config_t screen_configs[SCREEN_MAX] = {
-    [SCREEN_MAIN] = SCREEN_REGISTER("Main", ui_scrMain, main),
+    [SCREEN_MAIN]      = SCREEN_REGISTER("Bienvenida", ui_ScrBienvenida, main),
+    [SCREEN_HORIZONTE] = SCREEN_REGISTER("Horizonte",  ui_ScrHorizonte,  horizonte),
 };
 
 static ui_screens_t s_active_screen = SCREEN_MAX; /* SCREEN_MAX = "unknown" */
