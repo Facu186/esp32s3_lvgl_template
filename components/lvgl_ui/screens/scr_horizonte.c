@@ -6,6 +6,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <math.h>
+#include <stdlib.h>
 
 static const char *TAG = "scr_horizonte";
 
@@ -25,6 +26,11 @@ static const char *TAG = "scr_horizonte";
  * bajos en step(), cada 20 ms). Mas chico = mas lento y suave (0.05 .. 1.0). */
 #define SUAVIZADO      0.15f
 
+/* No redibujar por cambios menores a esto (ruido del acelerometro).
+ * Redibujar la imagen rotada es lo mas pesado para el ESP32. */
+#define ANG_MIN_DECIMAS  3     /* 0.3 grados de roll */
+#define DY_MIN_PX        1     /* 1 pixel de pitch   */
+
 static float s_pitch_obj = 0, s_roll_obj = 0;   /* a donde tiene que ir  */
 static float s_pitch     = 0, s_roll     = 0;   /* donde esta ahora      */
 static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
@@ -42,8 +48,8 @@ static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
  * (x, y, z del QMI8658). Si al inclinar a la derecha el horizonte gira al
  * reves, invertir el signo; si pitch y roll estan cruzados, cambiar de eje.
  * ------------------------------------------------------------------------ */
-#define IMU_DERECHA_X    0.0f
-#define IMU_DERECHA_Y    1.0f
+#define IMU_DERECHA_X    1.0f   /* el eje Y del chip es el vertical de la pantalla */
+#define IMU_DERECHA_Y    0.0f
 #define IMU_DERECHA_Z    0.0f
 #define IMU_INVERTIR_PITCH 0          /* 1 = invierte el sentido del pitch */
 #define IMU_INVERTIR_ROLL  0          /* 1 = invierte el sentido del roll  */
@@ -97,6 +103,12 @@ static void imu_calibrar(void)
     float d[3] = { IMU_DERECHA_X, IMU_DERECHA_Y, IMU_DERECHA_Z };
     float p = punto(d, s_u);
     for (int k = 0; k < 3; k++) s_r[k] = d[k] - p * s_u[k];
+    if (sqrtf(punto(s_r, s_r)) < 0.3f) {
+        /* el eje "derecha" quedo casi vertical: usar el eje Y del chip */
+        float d2[3] = { 0.0f, 1.0f, 0.0f };
+        p = punto(d2, s_u);
+        for (int k = 0; k < 3; k++) s_r[k] = d2[k] - p * s_u[k];
+    }
     normalizar(s_r);
     /* adelante = arriba x derecha */
     s_f[0] = s_u[1] * s_r[2] - s_u[2] * s_r[1];
@@ -149,7 +161,7 @@ static void dibujar(float pitch, float roll)
     int dy  = (int)lroundf(pitch * PX_POR_GRADO);   /* nariz arriba -> baja */
     int ang = (int)lroundf(-roll * 10.0f);           /* decimas de grado     */
 
-    if (dy != s_dy_ant || ang != s_ang_ant) {         /* solo si cambio algo */
+    if (abs(dy - s_dy_ant) >= DY_MIN_PX || abs(ang - s_ang_ant) >= ANG_MIN_DECIMAS) {
         const lv_img_dsc_t *img = &ui_img_horizonte_png;
         lv_coord_t cx = img->header.w / 2;
         lv_coord_t cy = img->header.h / 2;
