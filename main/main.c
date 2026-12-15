@@ -3,6 +3,7 @@
 #include "bsp_i2c.h"
 #include "bsp_display.h"
 #include "bsp_touch.h"
+#include "bsp_imu.h"
 #include "bsp_lvgl.h"
 
 #include "lvgl_ui.h"
@@ -13,6 +14,7 @@ void app_main(void) {
     i2c_master_bus_handle_t i2c_bus = bsp_i2c_init();
     bsp_display_init();
     bsp_touch_init(i2c_bus);
+    bsp_imu_init(i2c_bus);   // acelerometro QMI8658 (si no esta, sigue sin el)
     ESP_ERROR_CHECK(bsp_lvgl_init());
     bsp_display_brightness_init();
     bsp_display_set_brightness(100);
