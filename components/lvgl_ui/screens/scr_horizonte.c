@@ -22,9 +22,10 @@ static const char *TAG = "scr_horizonte";
 #define PITCH_MAX      30
 #define ROLL_MAX       60
 
-/* Suavizado: el horizonte se acerca al valor medido de a poco (filtro pasa
- * bajos en step(), cada 20 ms). Mas chico = mas lento y suave (0.05 .. 1.0). */
-#define SUAVIZADO      0.15f
+/* Suavizado del movimiento, en SEGUNDOS (constante de tiempo del filtro).
+ * Se calcula con el tiempo real entre pasos, asi la respuesta es la misma
+ * aunque la pantalla tarde mas o menos en dibujar. Mas chico = mas rapido. */
+#define SUAVIZADO_S      0.06f
 
 /* No redibujar por cambios menores a esto (ruido del acelerometro).
  * Redibujar la imagen rotada es lo mas pesado para el ESP32. */
@@ -53,7 +54,7 @@ static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
 #define IMU_REFERENCIA     0
 #define IMU_INVERTIR_PITCH 0          /* 1 = invierte el sentido del pitch */
 #define IMU_INVERTIR_ROLL  0          /* 1 = invierte el sentido del roll  */
-#define IMU_FILTRO       0.25f        /* filtro del acelerometro (0.05 .. 1)  */
+#define IMU_FILTRO_S     0.04f        /* filtro del acelerometro, en segundos */
 #define IMU_LOG_CADA     25           /* pasos (25 x 20 ms = 0.5 s) entre logs */
 
 #define RAD_A_GRADOS     57.29578f
@@ -63,6 +64,15 @@ static float s_imu_pitch = 0, s_imu_roll = 0;   /* aporte del acelerometro   */
 static float s_g[3];                            /* aceleracion filtrada (g)  */
 static bool  s_imu_listo = false;
 static int   s_log_cnt = 0;
+static uint32_t s_t_ant = 0;                    /* lv_tick del paso anterior */
+static float s_dt = 0.02f;                      /* segundos entre pasos      */
+
+/* Coeficiente de un filtro pasa bajos de 1er orden para un paso de dt. */
+static float alfa(float tau)
+{
+    if (tau <= 0.0f) return 1.0f;
+    return 1.0f - expf(-s_dt / tau);
+}
 
 /* Arranca el filtro con una lectura (no calibra: la referencia es fija). */
 static void imu_iniciar(void)
@@ -81,7 +91,8 @@ static void imu_actualizar(void)
     if (!s_imu_listo) return;
     float a[3];
     if (bsp_imu_leer_acel(&a[0], &a[1], &a[2]) != ESP_OK) return;
-    for (int k = 0; k < 3; k++) s_g[k] += (a[k] - s_g[k]) * IMU_FILTRO;
+    float k_imu = alfa(IMU_FILTRO_S);
+    for (int k = 0; k < 3; k++) s_g[k] += (a[k] - s_g[k]) * k_imu;
 
     /* "Arriba" medido, expresado en los ejes del avion:
      *   ar = sobre la derecha, af = sobre adelante (nariz), au = sobre arriba */
@@ -167,6 +178,10 @@ void scr_horizonte_prepare(void)
     const lv_img_dsc_t *ind = &ui_img_indice_roll__3__png;
     lv_img_set_pivot(ui_Image4, ind->header.w / 2, ind->header.h / 2);
 
+    /* Sin suavizado de bordes al rotar: mucho mas rapido de dibujar. */
+    lv_img_set_antialias(ui_Image2, false);
+    lv_img_set_antialias(ui_Image4, false);
+
     /* Los sliders ya no se usan: se borran de la pantalla. */
     if (ui_SldPitch) { lv_obj_del(ui_SldPitch); ui_SldPitch = NULL; }
     if (ui_SldRoll)  { lv_obj_del(ui_SldRoll);  ui_SldRoll  = NULL; }
@@ -181,6 +196,7 @@ void scr_horizonte_init(void)
      * horizonte muestra enseguida la actitud real de la placa. */
     nivelar();
     imu_iniciar();
+    s_t_ant = lv_tick_get();
 }
 
 void scr_horizonte_uninit(void)
@@ -191,11 +207,19 @@ void scr_horizonte_step(void)
 {
     /* Cada ~20 ms: objetivo = acelerometro (+ ajuste manual), y el horizonte se
      * acerca a ese valor de a poco (filtro pasa bajos). */
+    /* Tiempo real desde el paso anterior (si la pantalla tarda en dibujar,
+     * los pasos se separan y el filtro lo compensa). */
+    uint32_t ahora = lv_tick_get();
+    s_dt = (ahora - s_t_ant) / 1000.0f;
+    if (s_dt <= 0.0f || s_dt > 0.5f) s_dt = 0.02f;
+    s_t_ant = ahora;
+
     imu_actualizar();
     s_pitch_obj = clampf(s_imu_pitch + s_man_pitch, PITCH_MAX);
     s_roll_obj  = clampf(s_imu_roll  + s_man_roll,  ROLL_MAX);
 
-    s_pitch += (s_pitch_obj - s_pitch) * SUAVIZADO;
-    s_roll  += (s_roll_obj  - s_roll)  * SUAVIZADO;
+    float k = alfa(SUAVIZADO_S);
+    s_pitch += (s_pitch_obj - s_pitch) * k;
+    s_roll  += (s_roll_obj  - s_roll)  * k;
     dibujar(s_pitch, s_roll);
 }
