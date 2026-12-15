@@ -2,6 +2,9 @@
 #include "screens.h"
 #include "ui.h"
 #include "esp_log.h"
+#include "bsp_imu.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <math.h>
 
 static const char *TAG = "scr_horizonte";
@@ -40,6 +43,110 @@ static const char *TAG = "scr_horizonte";
 static float s_pitch_obj = 0, s_roll_obj = 0;   /* a donde tiene que ir  */
 static float s_pitch     = 0, s_roll     = 0;   /* donde esta ahora      */
 static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
+
+/* ------------------------------------------------------------------------
+ * Acelerometro QMI8658: el horizonte tambien se mueve al inclinar la placa.
+ *
+ * Al entrar a la pantalla se toma la posicion actual de la placa como
+ * "nivelado" (sirve acostada sobre la mesa o parada en la mano). Despues,
+ * pitch y roll salen de cuanto se movio la gravedad respecto de esa posicion.
+ * Lo que marcan los sliders se suma encima (con los sliders en 0 manda el
+ * movimiento fisico).
+ *
+ * IMU_DERECHA: eje del chip que apunta a la DERECHA de la pantalla
+ * (x, y, z del QMI8658). Si al inclinar a la derecha el horizonte gira al
+ * reves, invertir el signo; si pitch y roll estan cruzados, cambiar de eje.
+ * ------------------------------------------------------------------------ */
+#define IMU_DERECHA_X    0.0f
+#define IMU_DERECHA_Y    1.0f
+#define IMU_DERECHA_Z    0.0f
+#define IMU_INVERTIR_PITCH 0          /* 1 = invierte el sentido del pitch */
+#define IMU_INVERTIR_ROLL  0          /* 1 = invierte el sentido del roll  */
+#define IMU_FILTRO       0.25f        /* filtro del acelerometro (0.05 .. 1)  */
+#define IMU_LOG_CADA     25           /* pasos (25 x 20 ms = 0.5 s) entre logs */
+
+#define RAD_A_GRADOS     57.29578f
+
+static float s_sld_pitch = 0, s_sld_roll = 0;   /* aporte de los sliders     */
+static float s_imu_pitch = 0, s_imu_roll = 0;   /* aporte del acelerometro   */
+static float s_g[3];                            /* gravedad filtrada (g)     */
+static float s_r[3], s_f[3], s_u[3];            /* ejes derecha/adelante/arriba */
+static bool  s_imu_listo = false;
+static int   s_log_cnt = 0;
+
+static void normalizar(float v[3])
+{
+    float n = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (n > 1e-6f) { v[0] /= n; v[1] /= n; v[2] /= n; }
+}
+
+static float punto(const float a[3], const float b[3])
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/* Toma la posicion actual como "nivelado" y arma los ejes de referencia. */
+static void imu_calibrar(void)
+{
+    s_imu_listo = false;
+    s_imu_pitch = s_imu_roll = 0;
+    if (!bsp_imu_ok()) return;
+
+    float suma[3] = { 0, 0, 0 };
+    int n = 0;
+    for (int i = 0; i < 10; i++) {
+        float ax, ay, az;
+        if (bsp_imu_leer_acel(&ax, &ay, &az) == ESP_OK) {
+            suma[0] += ax; suma[1] += ay; suma[2] += az; n++;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (n == 0) return;
+
+    for (int k = 0; k < 3; k++) s_g[k] = suma[k] / n;
+
+    /* arriba = contrario a la gravedad */
+    s_u[0] = -s_g[0]; s_u[1] = -s_g[1]; s_u[2] = -s_g[2];
+    normalizar(s_u);
+    /* derecha = eje derecho de la pantalla, sin la parte vertical */
+    float d[3] = { IMU_DERECHA_X, IMU_DERECHA_Y, IMU_DERECHA_Z };
+    float p = punto(d, s_u);
+    for (int k = 0; k < 3; k++) s_r[k] = d[k] - p * s_u[k];
+    normalizar(s_r);
+    /* adelante = arriba x derecha */
+    s_f[0] = s_u[1] * s_r[2] - s_u[2] * s_r[1];
+    s_f[1] = s_u[2] * s_r[0] - s_u[0] * s_r[2];
+    s_f[2] = s_u[0] * s_r[1] - s_u[1] * s_r[0];
+
+    s_imu_listo = true;
+    ESP_LOGI(TAG, "IMU nivelado. g = (%.2f, %.2f, %.2f)", s_g[0], s_g[1], s_g[2]);
+}
+
+/* Lee el acelerometro y calcula pitch y roll respecto de la posicion nivelada. */
+static void imu_actualizar(void)
+{
+    if (!s_imu_listo) return;
+    float a[3];
+    if (bsp_imu_leer_acel(&a[0], &a[1], &a[2]) != ESP_OK) return;
+    for (int k = 0; k < 3; k++) s_g[k] += (a[k] - s_g[k]) * IMU_FILTRO;
+
+    float gr = punto(s_g, s_r);   /* gravedad hacia la derecha   */
+    float gf = punto(s_g, s_f);   /* gravedad hacia adelante     */
+    float gu = punto(s_g, s_u);   /* gravedad hacia arriba (< 0) */
+
+    /* Ala derecha abajo -> la gravedad se corre a la derecha -> roll +.
+     * Nariz arriba     -> la gravedad se corre hacia atras  -> pitch +. */
+    float roll  = atan2f(gr, -gu) * RAD_A_GRADOS;
+    float pitch = atan2f(-gf, sqrtf(gr * gr + gu * gu)) * RAD_A_GRADOS;
+    s_imu_roll  = IMU_INVERTIR_ROLL  ? -roll  : roll;
+    s_imu_pitch = IMU_INVERTIR_PITCH ? -pitch : pitch;
+
+    if (++s_log_cnt >= IMU_LOG_CADA) {
+        s_log_cnt = 0;
+        ESP_LOGI(TAG, "acel x=%.2f y=%.2f z=%.2f | pitch=%.1f roll=%.1f",
+                 a[0], a[1], a[2], s_imu_pitch, s_imu_roll);
+    }
+}
 
 static float clampf(float v, float lim)
 {
@@ -86,16 +193,16 @@ static void dibujar(float pitch, float roll)
 
 void scr_horizonte_set(int pitch, int roll)
 {
-    /* Para un sensor: fija el objetivo; step() lo lleva suave hasta ahi. */
-    s_pitch_obj = clampf((float)pitch, PITCH_MAX);
-    s_roll_obj  = clampf((float)roll, ROLL_MAX);
+    /* Fija a mano el aporte de los sliders; step() lo lleva suave hasta ahi. */
+    s_sld_pitch = clampf((float)pitch, PITCH_MAX);
+    s_sld_roll  = clampf((float)roll, ROLL_MAX);
 }
 
 static void on_slider_changed(lv_event_t *e)
 {
     (void)e;
-    s_pitch_obj = curva_expo(lv_slider_get_value(ui_SldPitch), PITCH_MAX);
-    s_roll_obj  = curva_expo(lv_slider_get_value(ui_SldRoll),  ROLL_MAX);
+    s_sld_pitch = curva_expo(lv_slider_get_value(ui_SldPitch), PITCH_MAX);
+    s_sld_roll  = curva_expo(lv_slider_get_value(ui_SldRoll),  ROLL_MAX);
 }
 
 static void nivelar(void)
@@ -103,6 +210,7 @@ static void nivelar(void)
     lv_slider_set_value(ui_SldPitch, 0, LV_ANIM_OFF);
     lv_slider_set_value(ui_SldRoll,  0, LV_ANIM_OFF);
     s_pitch_obj = s_roll_obj = s_pitch = s_roll = 0;
+    s_sld_pitch = s_sld_roll = 0;
     dibujar(0, 0);
 }
 
@@ -127,8 +235,10 @@ void scr_horizonte_prepare(void)
 
 void scr_horizonte_init(void)
 {
-    /* Cada vez que se entra a la pantalla arranca nivelado. */
+    /* Cada vez que se entra a la pantalla arranca nivelado y toma la
+     * posicion actual de la placa como referencia del acelerometro. */
     nivelar();
+    imu_calibrar();
 }
 
 void scr_horizonte_uninit(void)
@@ -137,7 +247,12 @@ void scr_horizonte_uninit(void)
 
 void scr_horizonte_step(void)
 {
-    /* Cada ~20 ms: acerca el horizonte al valor objetivo (filtro pasa bajos). */
+    /* Cada ~20 ms: objetivo = acelerometro + sliders, y el horizonte se
+     * acerca a ese valor de a poco (filtro pasa bajos). */
+    imu_actualizar();
+    s_pitch_obj = clampf(s_imu_pitch + s_sld_pitch, PITCH_MAX);
+    s_roll_obj  = clampf(s_imu_roll  + s_sld_roll,  ROLL_MAX);
+
     s_pitch += (s_pitch_obj - s_pitch) * SUAVIZADO;
     s_roll  += (s_roll_obj  - s_roll)  * SUAVIZADO;
     dibujar(s_pitch, s_roll);
