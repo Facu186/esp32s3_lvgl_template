@@ -44,11 +44,13 @@ static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
  * (Los sliders SldPitch/SldRoll de SquareLine se borran en prepare(): el
  * horizonte se mueve solo con el acelerometro.)
  *
- * IMU_DERECHA: eje del chip que apunta a la DERECHA de la pantalla
- * (x, y, z del QMI8658). Si al inclinar a la derecha el horizonte gira al
- * reves, invertir el signo; si pitch y roll estan cruzados, cambiar de eje.
+ * Ejes del QMI8658 en esta placa (serigrafia, mirando la placa de atras con
+ * el USB abajo: X hacia arriba, Y hacia la izquierda). Vista de frente, con
+ * la pantalla horizontal como se usa: derecha = -X, arriba = +Y.
+ * IMU_DERECHA es el eje del chip que apunta a la DERECHA de la pantalla.
+ * El acelerometro quieto mide +1 g hacia ARRIBA (reaccion a la gravedad).
  * ------------------------------------------------------------------------ */
-#define IMU_DERECHA_X    1.0f   /* el eje Y del chip es el vertical de la pantalla */
+#define IMU_DERECHA_X   -1.0f   /* derecha de la pantalla = -X del chip */
 #define IMU_DERECHA_Y    0.0f
 #define IMU_DERECHA_Z    0.0f
 #define IMU_INVERTIR_PITCH 0          /* 1 = invierte el sentido del pitch */
@@ -60,7 +62,7 @@ static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
 
 static float s_man_pitch = 0, s_man_roll = 0;   /* ajuste manual (opcional) */
 static float s_imu_pitch = 0, s_imu_roll = 0;   /* aporte del acelerometro   */
-static float s_g[3];                            /* gravedad filtrada (g)     */
+static float s_g[3];                            /* aceleracion filtrada (g), apunta hacia arriba */
 static float s_r[3], s_f[3], s_u[3];            /* ejes derecha/adelante/arriba */
 static bool  s_imu_listo = false;
 static int   s_log_cnt = 0;
@@ -96,16 +98,16 @@ static void imu_calibrar(void)
 
     for (int k = 0; k < 3; k++) s_g[k] = suma[k] / n;
 
-    /* arriba = contrario a la gravedad */
-    s_u[0] = -s_g[0]; s_u[1] = -s_g[1]; s_u[2] = -s_g[2];
+    /* arriba = lo que mide el acelerometro quieto */
+    s_u[0] = s_g[0]; s_u[1] = s_g[1]; s_u[2] = s_g[2];
     normalizar(s_u);
     /* derecha = eje derecho de la pantalla, sin la parte vertical */
     float d[3] = { IMU_DERECHA_X, IMU_DERECHA_Y, IMU_DERECHA_Z };
     float p = punto(d, s_u);
     for (int k = 0; k < 3; k++) s_r[k] = d[k] - p * s_u[k];
     if (sqrtf(punto(s_r, s_r)) < 0.3f) {
-        /* el eje "derecha" quedo casi vertical: usar el eje Y del chip */
-        float d2[3] = { 0.0f, 1.0f, 0.0f };
+        /* el eje "derecha" quedo casi vertical: usar el eje Z del chip */
+        float d2[3] = { 0.0f, 0.0f, -1.0f };
         p = punto(d2, s_u);
         for (int k = 0; k < 3; k++) s_r[k] = d2[k] - p * s_u[k];
     }
@@ -127,14 +129,14 @@ static void imu_actualizar(void)
     if (bsp_imu_leer_acel(&a[0], &a[1], &a[2]) != ESP_OK) return;
     for (int k = 0; k < 3; k++) s_g[k] += (a[k] - s_g[k]) * IMU_FILTRO;
 
-    float gr = punto(s_g, s_r);   /* gravedad hacia la derecha   */
-    float gf = punto(s_g, s_f);   /* gravedad hacia adelante     */
-    float gu = punto(s_g, s_u);   /* gravedad hacia arriba (< 0) */
+    float ar = punto(s_g, s_r);   /* "arriba" medido, sobre el eje derecha   */
+    float af = punto(s_g, s_f);   /* "arriba" medido, sobre el eje adelante  */
+    float au = punto(s_g, s_u);   /* "arriba" medido, sobre el eje arriba    */
 
-    /* Ala derecha abajo -> la gravedad se corre a la derecha -> roll +.
-     * Nariz arriba     -> la gravedad se corre hacia atras  -> pitch +. */
-    float roll  = atan2f(gr, -gu) * RAD_A_GRADOS;
-    float pitch = atan2f(-gf, sqrtf(gr * gr + gu * gu)) * RAD_A_GRADOS;
+    /* Ala derecha abajo -> la derecha baja, ar < 0 -> roll +.
+     * Nariz arriba     -> adelante sube,  af > 0 -> pitch +. */
+    float roll  = atan2f(-ar, au) * RAD_A_GRADOS;
+    float pitch = atan2f(af, sqrtf(ar * ar + au * au)) * RAD_A_GRADOS;
     s_imu_roll  = IMU_INVERTIR_ROLL  ? -roll  : roll;
     s_imu_pitch = IMU_INVERTIR_PITCH ? -pitch : pitch;
 
