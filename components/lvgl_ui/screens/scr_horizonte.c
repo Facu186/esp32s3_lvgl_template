@@ -25,12 +25,12 @@ static const char *TAG = "scr_horizonte";
 /* Suavizado del movimiento, en SEGUNDOS (constante de tiempo del filtro).
  * Se calcula con el tiempo real entre pasos, asi la respuesta es la misma
  * aunque la pantalla tarde mas o menos en dibujar. Mas chico = mas rapido. */
-#define SUAVIZADO_S      0.06f
+#define SUAVIZADO_S      0.08f
 
 /* No redibujar por cambios menores a esto (ruido del acelerometro).
  * Redibujar la imagen rotada es lo mas pesado para el ESP32. */
-#define ANG_MIN_DECIMAS  3     /* 0.3 grados de roll */
-#define DY_MIN_PX        1     /* 1 pixel de pitch   */
+#define ANG_MIN_DECIMAS  6     /* 0.6 grados de roll */
+#define DY_MIN_PX        2     /* 2 pixeles de pitch (~0.7 grados) */
 
 static float s_pitch_obj = 0, s_roll_obj = 0;   /* a donde tiene que ir  */
 static float s_pitch     = 0, s_roll     = 0;   /* donde esta ahora      */
@@ -54,7 +54,7 @@ static int   s_dy_ant = 9999, s_ang_ant = 9999, s_lbl_p = 9999, s_lbl_r = 9999;
 #define IMU_REFERENCIA     0
 #define IMU_INVERTIR_PITCH 0          /* 1 = invierte el sentido del pitch */
 #define IMU_INVERTIR_ROLL  0          /* 1 = invierte el sentido del roll  */
-#define IMU_FILTRO_S     0.04f        /* filtro del acelerometro, en segundos */
+#define IMU_FILTRO_S     0.10f        /* filtro del acelerometro, en segundos (filtra el pulso de la mano) */
 #define IMU_LOG_CADA     25           /* pasos (25 x 20 ms = 0.5 s) entre logs */
 
 #define RAD_A_GRADOS     57.29578f
